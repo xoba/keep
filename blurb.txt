@@ -1,1 +1,1 @@
-Go SDK and CLI for status, secrets, and backups.
+Go tools for service health, secrets, and backups
