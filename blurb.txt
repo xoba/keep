@@ -1,1 +1,1 @@
-Go SDK and CLI for status, secrets, and backups.
+Service health, secret leases, and SQLite backups
