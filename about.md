@@ -1,3 +1,1 @@
-Keep’s Go SDK and CLI connect the author’s small fleet of services to a shared server. The SDK periodically reports each deployment’s health and running revision, renews secret leases in the background, and can upload snapshots of live SQLite databases.
-
-Deployment scripts can use the CLI to launch a process with leased secrets in its environment or record which revision their service should be running. The operator can then compare that revision with the one each deployment reports.
+The Go SDK and command-line client connect the author’s fleet of services to Keep. The SDK regularly reports each deployment’s health and running revision, renews secret leases in the background, and can upload snapshots of a local SQLite database. Deployment scripts can use the CLI to record which revision their service should be running, so the operator can compare it with what each deployment reports.

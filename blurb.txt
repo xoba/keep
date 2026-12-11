@@ -1,1 +1,1 @@
-Go tools for service health, secrets, and backups
+Service health, secret leases, and SQLite backups
