@@ -114,12 +114,16 @@ this machine; give the printed public key to an administrator to register.`,
 				os.Stdout.Write(payload)
 				return nil
 			}
-			printJSON(map[string]any{
+			out := map[string]any{
 				"name": l.Name, "version": l.Version,
 				"issued_at": l.IssuedAt, "refresh_after": l.RefreshAfter,
 				"soft_lease_until": l.SoftLeaseUntil,
 				"note":             "value withheld; pass --stdout to print it",
-			})
+			}
+			if l.ExpiresAt != "" {
+				out["expires_at"] = l.ExpiresAt // an issued, short-lived credential
+			}
+			printJSON(out)
 			return nil
 		},
 	}

@@ -106,6 +106,7 @@ Response:
   "issued_at": "<RFC3339>",
   "refresh_after": "<RFC3339, ~12h out>",
   "soft_lease_until": "<RFC3339, ~24h out>",
+  "expires_at": "<RFC3339; only for an issued credential>",
   "payload_base64": "<base64 of the exact secret bytes>",
   "payload": {"present": "only when the secret parses as JSON"}
 }
@@ -119,6 +120,16 @@ Client renewal policy: refresh at `refresh_after` plus jitter (up to
 10 min); exponential backoff from 1 s to 15 min on failure; past
 `soft_lease_until` the value is marked stale but still served — the
 upstream credential does not expire with the lease.
+
+`expires_at` is present only when the server issued the credential for
+this deployment instead of storing it (a short-lived provider key, minted
+per deployment): it is the time the provider stops accepting it. The
+server replaces an issued credential well before then — the next lease
+simply returns the new one, under a new `version` — and never sets
+`refresh_after` or `soft_lease_until` later than `expires_at`. A client
+that renews on `refresh_after` therefore needs no extra logic; one that
+leases once and holds the value must lease again before `expires_at`.
+The field is absent for stored secrets, which have no expiry of their own.
 
 ### `POST /v1/self/databases/{name}/backups?uncompressed_size=N&created_at=<RFC3339>`
 

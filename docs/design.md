@@ -186,6 +186,17 @@ plus jitter; exponential backoff from 1 s to 15 min on failure; past
 `Value` never blocks and the upstream credential does not expire with the
 lease; `onNew` fires on version change.
 
+**Issued credentials** (S12): a lease may carry `expires_at`
+(`Lease.ExpiresAt`), present only when the server minted the credential
+for this deployment — a short-lived provider key — instead of storing it.
+The renewal policy above already covers it: the server replaces an issued
+credential long before it expires, keeps the replaced one valid for a
+grace longer than the renewal interval, and never puts `refresh_after` or
+`soft_lease_until` past `expires_at`; a renewed lease therefore moves to
+the new key (new `version`, `onNew` fires) with no added logic. The field
+is information for the one case the loop cannot cover — a process that
+leases once and holds the value.
+
 **High-level SDK**: `NewSDK` starts keep-alives immediately (every 5 min
 ± 1 min jitter; the operator's dashboard shows a deployment offline after 15
 silent minutes); `WithRunningRevision` supplies the reported revision when
@@ -407,6 +418,7 @@ until phase 4, and consumers can re-point a `replace` directive in one line.
 | S9 | The endpoint is hardcoded: `https://api.keepcentral.com`. No server flag, no env var, no config file; the exported `Client.BaseURL` field is a test seam, not a knob. | Honesty about purpose: this SDK serves the author's fleet against the keepcentral.com deployment, and a configuration surface would advertise a generality the project doesn't (yet) promise. Adding configurability later is additive and non-breaking; the reverse is not. Supersedes the parent's "no endpoint defaults in code" convention *for this repo* — that rule protected a server meant for many operators; this SDK client is explicitly for one. |
 | S10 | Deployments may set the desired revision of **their own service** via the new self-scoped `POST /v1/self/desired-revision`; every other admin function stays exclusively in the server project's admin CLI. | Client projects deploy themselves and should record "what should be running" at deploy time without borrowing admin credentials; the mTLS identity scopes the write to the caller's own service (it is service-wide: any deployment of the service may set it). Accepted trade-off: a compromised deployment key could rewrite its own service's desired revision and mask drift on the dashboard — acceptable for a personal fleet, revisit if drift ever becomes a security control rather than an operational signal. |
 | S11 | Services read **model profiles** from keep (`GET /v1/self/models`, `SDK.Model`): a name the service hardcodes resolves to a provider, a model and model-dependent parameters that the operator sets centrally. The SDK only reads; an unknown name is an error, never a default; the last good answer outlives a keep outage. | Model names had spread through every service's code, so each model upgrade meant editing and redeploying all of them. A name-to-model mapping is information keep provides, like a secret or a desired revision — the service still decides what to do with it. Failing on an unknown name keeps a typo from silently running some other model. |
+| S12 | A lease may carry **`expires_at`** (`Lease.ExpiresAt`): the hard expiry of a credential the server issued for this deployment rather than stored. Additive and optional; the renewal policy is unchanged. | The server can mint short-lived provider keys per deployment. Rotation is the server's job — it replaces the key early and shortens the lease near expiry — so the SDK gains a field, not a policy; the field exists so a caller that holds a value can see that it will lapse. |
 
 ## Open questions
 

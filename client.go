@@ -147,14 +147,21 @@ func (c *Client) PutStatus(st Status) error {
 }
 
 type Lease struct {
-	Name           string          `json:"name"`
-	Version        int64           `json:"version"`
-	MediaType      *string         `json:"media_type"`
-	IssuedAt       string          `json:"issued_at"`
-	RefreshAfter   string          `json:"refresh_after"`
-	SoftLeaseUntil string          `json:"soft_lease_until"`
-	Payload        json.RawMessage `json:"payload"`
-	PayloadBase64  string          `json:"payload_base64"`
+	Name           string  `json:"name"`
+	Version        int64   `json:"version"`
+	MediaType      *string `json:"media_type"`
+	IssuedAt       string  `json:"issued_at"`
+	RefreshAfter   string  `json:"refresh_after"`
+	SoftLeaseUntil string  `json:"soft_lease_until"`
+	// ExpiresAt (RFC 3339) is set only when the credential itself has a
+	// hard expiry: a short-lived key the server issued for this deployment
+	// rather than a stored secret. The server replaces such a key well
+	// before then, so a renewed lease moves to the new one on its own; a
+	// process that leases once and holds the value must lease again
+	// before this time.
+	ExpiresAt     string          `json:"expires_at,omitempty"`
+	Payload       json.RawMessage `json:"payload"`
+	PayloadBase64 string          `json:"payload_base64"`
 }
 
 // PayloadBytes returns the exact secret bytes.

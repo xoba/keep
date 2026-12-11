@@ -37,6 +37,7 @@ type fakeServer struct {
 	mu         sync.Mutex
 	keyids     map[string]string // fingerprint -> service
 	secrets    map[string][]byte // name -> payload
+	expires    map[string]string // name -> expires_at, for an issued credential
 	statuses   []Status
 	desired    string
 	leaseCount map[string]int
@@ -53,6 +54,7 @@ func newFakeServer(t *testing.T) *fakeServer {
 	f := &fakeServer{
 		keyids:     map[string]string{},
 		secrets:    map[string][]byte{},
+		expires:    map[string]string{},
 		leaseCount: map[string]int{},
 		idem:       map[string]BackupResult{},
 		models:     map[string]ModelProfile{},
@@ -148,6 +150,7 @@ func (f *fakeServer) lease(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	f.mu.Lock()
 	payload, ok := f.secrets[name]
+	expires := f.expires[name]
 	f.leaseCount[name]++
 	f.mu.Unlock()
 	if !ok {
@@ -166,6 +169,9 @@ func (f *fakeServer) lease(w http.ResponseWriter, r *http.Request) {
 	}
 	if json.Valid(payload) {
 		resp["payload"] = json.RawMessage(payload)
+	}
+	if expires != "" {
+		resp["expires_at"] = expires
 	}
 	okJSON(w, resp)
 }
@@ -423,6 +429,35 @@ func TestStatusLeaseSecretsDesired(t *testing.T) {
 	f.mu.Unlock()
 	if desired != "abc123" {
 		t.Fatalf("desired = %q", desired)
+	}
+}
+
+// An issued credential carries its own expiry; a stored secret carries none.
+func TestLeaseCarriesExpiryOnlyForAnIssuedCredential(t *testing.T) {
+	f := newFakeServer(t)
+	dir, keyid := newIdentity(t)
+	f.register(keyid, "svc")
+	c := newTestClient(t, f, dir)
+	f.secrets["stored"] = []byte("stored-value")
+	f.secrets["issued"] = []byte("issued-value")
+	f.expires["issued"] = "2026-12-18T12:00:00Z"
+
+	stored, err := c.LeaseSecret("stored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.ExpiresAt != "" {
+		t.Errorf("stored secret has expires_at %q", stored.ExpiresAt)
+	}
+	issued, err := c.LeaseSecret("issued")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issued.ExpiresAt != "2026-12-18T12:00:00Z" {
+		t.Errorf("issued expires_at = %q", issued.ExpiresAt)
+	}
+	if v, err := issued.PayloadBytes(); err != nil || string(v) != "issued-value" {
+		t.Errorf("issued payload = %q, %v", v, err)
 	}
 }
 

@@ -12,7 +12,7 @@ desired revision). Admin
 operations live in the private server project and are out of scope here —
 permanently.
 
-**docs/design.md is authoritative** (decision record S1–S11);
+**docs/design.md is authoritative** (decision record S1–S12);
 **API.md is the normative wire contract** with the server. The two
 projects share no code and never import each other (S1).
 
