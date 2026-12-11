@@ -118,6 +118,9 @@ type Status struct {
 	StartedAt       string            `json:"started_at,omitempty"`
 	ClientVersion   string            `json:"client_version,omitempty"`
 	HostMetadata    map[string]string `json:"host_metadata,omitempty"`
+	// ModelProfiles names the model profiles this process has asked for
+	// and the version of each it last received (see SDK.Model).
+	ModelProfiles map[string]int64 `json:"model_profiles,omitempty"`
 }
 
 // DefaultStatus fills a status report: revision and client version from
@@ -186,6 +189,53 @@ func (c *Client) ListSelfSecrets() ([]SecretInfo, error) {
 		return nil, err
 	}
 	return out.Secrets, nil
+}
+
+// ModelProfile is what a profile name means right now for this deployment's
+// service: which provider and model to call, and the parameters that depend
+// on the model (reasoning effort, image quality, a voice). The operator
+// changes it centrally; the service hardcodes only the profile's name.
+type ModelProfile struct {
+	Name     string         `json:"-"`
+	Provider string         `json:"provider"`
+	Model    string         `json:"model"`
+	Params   map[string]any `json:"params"`
+	Version  int64          `json:"version"`
+}
+
+// Param returns a parameter's value as a string: a string as it is, a
+// number or boolean in its JSON form, and "" when the profile does not set
+// the parameter — which means "send nothing; take the provider's default".
+func (p ModelProfile) Param(name string) string {
+	switch v := p.Params[name].(type) {
+	case string:
+		return v
+	case nil:
+		return ""
+	default:
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+}
+
+// ModelProfiles returns every model profile visible to this deployment's
+// service, by name: the fleet-wide profiles with the service's own
+// overrides applied.
+func (c *Client) ModelProfiles() (map[string]ModelProfile, error) {
+	var out struct {
+		Models map[string]ModelProfile `json:"models"`
+	}
+	if err := c.doJSON("GET", "/v1/self/models", nil, &out); err != nil {
+		return nil, err
+	}
+	for name, p := range out.Models {
+		p.Name = name
+		out.Models[name] = p
+	}
+	if out.Models == nil {
+		out.Models = map[string]ModelProfile{}
+	}
+	return out.Models, nil
 }
 
 // SetDesiredRevision records the desired revision of this deployment's own

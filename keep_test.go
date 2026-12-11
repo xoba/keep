@@ -42,6 +42,9 @@ type fakeServer struct {
 	leaseCount map[string]int
 	backups    []BackupResult
 	idem       map[string]BackupResult // idempotency key -> completed record
+	models     map[string]ModelProfile // profile name -> what the service sees
+	modelGets  int
+	modelsDown bool // answer 503, as an unreachable server would
 	ts         *httptest.Server
 }
 
@@ -52,6 +55,7 @@ func newFakeServer(t *testing.T) *fakeServer {
 		secrets:    map[string][]byte{},
 		leaseCount: map[string]int{},
 		idem:       map[string]BackupResult{},
+		models:     map[string]ModelProfile{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /v1/self/status", f.auth(f.putStatus))
@@ -59,6 +63,7 @@ func newFakeServer(t *testing.T) *fakeServer {
 	mux.HandleFunc("POST /v1/self/secrets/{name}/lease", f.auth(f.lease))
 	mux.HandleFunc("POST /v1/self/databases/{name}/backups", f.auth(f.uploadBackup))
 	mux.HandleFunc("POST /v1/self/desired-revision", f.auth(f.setDesired))
+	mux.HandleFunc("GET /v1/self/models", f.auth(f.listModels))
 
 	f.ts = httptest.NewUnstartedServer(mux)
 	f.ts.TLS = &tls.Config{ClientAuth: tls.RequestClientCert}
@@ -113,6 +118,17 @@ func (f *fakeServer) putStatus(w http.ResponseWriter, r *http.Request) {
 	f.statuses = append(f.statuses, st)
 	f.mu.Unlock()
 	okJSON(w, map[string]string{"ok": "svc/dep"})
+}
+
+func (f *fakeServer) listModels(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.modelGets++
+	if f.modelsDown {
+		errJSON(w, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	okJSON(w, map[string]any{"models": f.models})
 }
 
 func (f *fakeServer) listSecrets(w http.ResponseWriter, r *http.Request) {
@@ -693,5 +709,181 @@ func TestSDKWithRunningRevision(t *testing.T) {
 	f.mu.Unlock()
 	if got != "build-42" {
 		t.Fatalf("RunningRevision = %q, want %q", got, "build-42")
+	}
+}
+
+// newTestSDK is NewSDK's body with the client wired to the fake server and
+// no status loop: nothing a test does may reach the built-in endpoint.
+func newTestSDK(t *testing.T, f *fakeServer) *SDK {
+	t.Helper()
+	dir, keyid := newIdentity(t)
+	f.register(keyid, "svc")
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &SDK{
+		c: newTestClient(t, f, dir), ctx: ctx, cancel: cancel,
+		leases: map[string]*Renewed{},
+		base:   DefaultStatus("healthy"),
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+func (f *fakeServer) setModel(name string, p ModelProfile) {
+	f.mu.Lock()
+	f.models[name] = p
+	f.mu.Unlock()
+}
+
+func (f *fakeServer) gets() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.modelGets
+}
+
+func TestModelResolvesAProfileAndServesItFromMemory(t *testing.T) {
+	f := newFakeServer(t)
+	f.setModel("main-xhigh", ModelProfile{Provider: "openai", Model: "gpt-a", Version: 3,
+		Params: map[string]any{"reasoning_effort": "xhigh", "speed": 1.5, "stream": true}})
+	s := newTestSDK(t, f)
+
+	p, err := s.Model("main-xhigh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "main-xhigh" || p.Provider != "openai" || p.Model != "gpt-a" || p.Version != 3 {
+		t.Fatalf("profile = %+v", p)
+	}
+	if p.Param("reasoning_effort") != "xhigh" || p.Param("speed") != "1.5" || p.Param("stream") != "true" || p.Param("voice") != "" {
+		t.Errorf("params = %q %q %q %q", p.Param("reasoning_effort"), p.Param("speed"), p.Param("stream"), p.Param("voice"))
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := s.Model("main-xhigh"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := f.gets(); n != 1 {
+		t.Errorf("%d fetches for six calls, want 1 (served from memory)", n)
+	}
+	if used := s.usedModelProfiles(); len(used) != 1 || used["main-xhigh"] != 3 {
+		t.Errorf("status would report %v", used)
+	}
+}
+
+func TestModelUnknownNameIsAnErrorNotADefault(t *testing.T) {
+	f := newFakeServer(t)
+	f.setModel("main-xhigh", ModelProfile{Provider: "openai", Model: "gpt-a", Version: 1})
+	s := newTestSDK(t, f)
+	if _, err := s.Model("main-xhigh"); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := s.Model("mian-xhigh") // a typo in a service's code
+	if err == nil || p.Model != "" {
+		t.Fatalf("unknown profile returned %+v, %v", p, err)
+	}
+	if got := err.Error(); !strings.Contains(got, `"mian-xhigh"`) {
+		t.Errorf("error does not name the profile: %s", got)
+	}
+	if used := s.usedModelProfiles(); len(used) != 1 {
+		t.Errorf("an unknown name was reported as in use: %v", used)
+	}
+	// asked again at once, it does not hammer the server
+	before := f.gets()
+	s.Model("mian-xhigh")
+	if n := f.gets(); n != before {
+		t.Errorf("a repeated unknown name refetched (%d -> %d) inside the recheck window", before, n)
+	}
+
+	// a name the operator adds later is found without a restart
+	s.models.recheck = time.Nanosecond
+	f.setModel("image-best", ModelProfile{Provider: "openai", Model: "img-a", Version: 2})
+	if p, err := s.Model("image-best"); err != nil || p.Model != "img-a" {
+		t.Errorf("newly added profile = %+v, %v", p, err)
+	}
+}
+
+func TestModelFollowsTheOperatorAndSurvivesAnOutage(t *testing.T) {
+	f := newFakeServer(t)
+	f.setModel("main-xhigh", ModelProfile{Provider: "openai", Model: "gpt-a", Version: 1})
+	s := newTestSDK(t, f)
+	s.models.refresh = 40 * time.Millisecond
+	if p, err := s.Model("main-xhigh"); err != nil || p.Model != "gpt-a" {
+		t.Fatalf("first = %+v, %v", p, err)
+	}
+
+	// the operator moves the profile: the running process follows
+	f.setModel("main-xhigh", ModelProfile{Provider: "openai", Model: "gpt-b", Version: 2})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		p, err := s.Model("main-xhigh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Model == "gpt-b" && p.Version == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("still %+v five seconds after the change", p)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if used := s.usedModelProfiles(); used["main-xhigh"] != 2 {
+		t.Errorf("status would report %v, want the version now in use", used)
+	}
+
+	// keep goes away: the last answer keeps being served
+	f.mu.Lock()
+	f.modelsDown = true
+	f.mu.Unlock()
+	time.Sleep(4 * s.models.refresh)
+	if p, err := s.Model("main-xhigh"); err != nil || p.Model != "gpt-b" {
+		t.Errorf("during an outage = %+v, %v; want the last good profile", p, err)
+	}
+}
+
+func TestModelFirstUseFailsWhenKeepIsUnreachable(t *testing.T) {
+	f := newFakeServer(t)
+	f.modelsDown = true
+	s := newTestSDK(t, f)
+	if p, err := s.Model("main-xhigh"); err == nil {
+		t.Fatalf("cold start with keep unreachable returned %+v", p)
+	}
+	// and recovers on the next call once keep answers
+	f.mu.Lock()
+	f.modelsDown = false
+	f.models["main-xhigh"] = ModelProfile{Provider: "openai", Model: "gpt-a", Version: 1}
+	f.mu.Unlock()
+	if p, err := s.Model("main-xhigh"); err != nil || p.Model != "gpt-a" {
+		t.Errorf("after recovery = %+v, %v", p, err)
+	}
+}
+
+func TestStatusReportsModelProfilesInUse(t *testing.T) {
+	f := newFakeServer(t)
+	f.setModel("tts", ModelProfile{Provider: "openai", Model: "tts-a", Version: 7, Params: map[string]any{"voice": "v"}})
+	s := newTestSDK(t, f)
+	if _, err := s.Model("tts"); err != nil {
+		t.Fatal(err)
+	}
+	go s.statusLoop()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		f.mu.Lock()
+		var got map[string]int64
+		if len(f.statuses) > 0 {
+			got = f.statuses[0].ModelProfiles
+		}
+		n := len(f.statuses)
+		f.mu.Unlock()
+		if n > 0 {
+			if len(got) != 1 || got["tts"] != 7 {
+				t.Fatalf("status carried model_profiles %v", got)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no status report within 10s")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

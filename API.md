@@ -41,9 +41,13 @@ Body (JSON, ≤64 KiB):
   "running_revision": "<git sha, optional>",
   "started_at": "<RFC3339, optional>",
   "client_version": "<module version, optional>",
-  "host_metadata": {"hostname": "..."}
+  "host_metadata": {"hostname": "..."},
+  "model_profiles": {"<profile name>": 17}
 }
 ```
+
+`model_profiles` (optional) names the model profiles the process has asked
+for (`GET /v1/self/models`) and the version of each it currently holds.
 
 Any valid JSON is accepted (the shape above is the convention, not a
 requirement); an invalid body gets `400`, and a body over 64 KiB gets
@@ -61,6 +65,34 @@ Response:
 ```
 
 Metadata only, never values.
+
+### `GET /v1/self/models`
+
+The model profiles of the caller's service, by name. A profile says what a
+name the service hardcodes ("main-xhigh", "tts") means right now.
+
+```json
+{"models": {
+  "main-xhigh": {"provider": "openai", "model": "<the provider's model name>",
+                 "params": {"reasoning_effort": "xhigh"}, "version": 17}
+}}
+```
+
+- `provider` and `model` are strings the server stores and does not
+  interpret.
+- `params` is always a JSON object, possibly empty. Its values are strings,
+  numbers or booleans — the settings that depend on the model. A parameter
+  that is absent means "send nothing; take the provider's default".
+- `version` identifies this definition. It rises with every change, and a
+  profile that is deleted and defined again never repeats an old one.
+- The object holds the fleet-wide profiles with the service's own
+  overrides already applied; the client cannot tell the two apart and need
+  not. A service with no profiles gets `{"models": {}}`.
+
+Client policy: fetch on first use (a failure there is an error to the
+caller); afterwards refresh every 5 minutes ± 1 minute, keeping the last
+good answer when a refresh fails. A name absent from the answer is an
+error to the caller — never a fallback to some default model.
 
 ### `POST /v1/self/secrets/{name}/lease`
 

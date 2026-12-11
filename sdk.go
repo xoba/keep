@@ -10,6 +10,7 @@ package keep
 
 import (
 	"context"
+	"fmt"
 	"math/rand"
 	"sync"
 	"time"
@@ -24,6 +25,43 @@ type SDK struct {
 	healthMu sync.RWMutex
 	healthFn func() string
 	base     Status // captured once: start time, revision, host
+	models   modelCache
+}
+
+// modelCache holds the service's model profiles as last fetched, and the
+// names this process has asked for.
+type modelCache struct {
+	mu        sync.Mutex
+	profiles  map[string]ModelProfile // nil until the first successful fetch
+	fetchedAt time.Time
+	used      map[string]int64 // name -> version last handed out
+	fetch     sync.Mutex       // one fetch at a time
+	looping   bool
+	// refresh and recheck override the intervals below; tests set them
+	// before first use. Zero means the default.
+	refresh, recheck time.Duration
+}
+
+// modelRefresh is how often the profiles are fetched again once a process
+// has asked for one; modelRecheck is how old the cached set must be before
+// an unknown name triggers a fresh look.
+const (
+	modelRefresh = 5 * time.Minute
+	modelRecheck = 15 * time.Second
+)
+
+func (m *modelCache) refreshEvery() time.Duration {
+	if m.refresh > 0 {
+		return m.refresh
+	}
+	return modelRefresh
+}
+
+func (m *modelCache) recheckAfter() time.Duration {
+	if m.recheck > 0 {
+		return m.recheck
+	}
+	return modelRecheck
 }
 
 // Option configures the SDK at construction. Options are applied before
@@ -85,6 +123,7 @@ func (s *SDK) statusLoop() {
 			st.Health = s.healthFn()
 		}
 		s.healthMu.RUnlock()
+		st.ModelProfiles = s.usedModelProfiles()
 		s.c.PutStatus(st)
 		wait := 4*time.Minute + time.Duration(rand.Int63n(int64(2*time.Minute)))
 		select {
@@ -138,6 +177,103 @@ func (s *SDK) FetchSecret(name string) (string, error) {
 	}
 	v, _, _ := r.Value()
 	return string(v), nil
+}
+
+// Model returns what a model profile means right now: the provider and
+// model to call and the parameters that go with that model. Services
+// hardcode profile names ("main-xhigh", "tts") instead of model names, so
+// the operator can move the whole fleet to a new model from one place.
+//
+// Call it per operation, like FetchSecret: after the first call it reads
+// from memory, and a change made by the operator appears here within about
+// five minutes, with no restart. The first call fetches from keep and fails
+// if keep cannot be reached. Later calls never fail for that reason — the
+// last answer keeps being served.
+//
+// A name keep does not define is an error, never a guess at a default:
+// fail the operation and tell the operator.
+func (s *SDK) Model(name string) (ModelProfile, error) {
+	m := &s.models
+	m.mu.Lock()
+	p, ok := m.profiles[name]
+	loaded, age := m.profiles != nil, time.Since(m.fetchedAt)
+	m.mu.Unlock()
+
+	if !ok && (!loaded || age > m.recheckAfter()) {
+		// first use, or a name the operator may have added since
+		if err := s.fetchModels(); err != nil && !loaded {
+			return ModelProfile{}, fmt.Errorf("keep: model profiles: %w", err)
+		}
+		m.mu.Lock()
+		p, ok = m.profiles[name]
+		m.mu.Unlock()
+	}
+	if !ok {
+		return ModelProfile{}, fmt.Errorf("keep: no model profile %q is defined for this service", name)
+	}
+
+	m.mu.Lock()
+	if m.used == nil {
+		m.used = map[string]int64{}
+	}
+	m.used[name] = p.Version
+	start := !m.looping
+	m.looping = true
+	m.mu.Unlock()
+	if start {
+		go s.modelLoop()
+	}
+	return p, nil
+}
+
+func (s *SDK) fetchModels() error {
+	m := &s.models
+	m.fetch.Lock()
+	defer m.fetch.Unlock()
+	profiles, err := s.c.ModelProfiles()
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.profiles, m.fetchedAt = profiles, time.Now()
+	m.mu.Unlock()
+	return nil
+}
+
+// modelLoop keeps the cached profiles current, with jitter so a fleet does
+// not ask in lockstep. A failed fetch changes nothing: the last good set
+// stays in use until keep answers again.
+func (s *SDK) modelLoop() {
+	every := s.models.refreshEvery()
+	for {
+		wait := every - every/5 + time.Duration(rand.Int63n(int64(2*every/5)+1))
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		s.fetchModels()
+	}
+}
+
+// usedModelProfiles reports, for the status keep-alive, each profile this
+// process has asked for and the version of it currently cached — what the
+// next call to Model would hand out.
+func (s *SDK) usedModelProfiles() map[string]int64 {
+	m := &s.models
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.used) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(m.used))
+	for name, version := range m.used {
+		if p, ok := m.profiles[name]; ok {
+			version = p.Version
+		}
+		out[name] = version
+	}
+	return out
 }
 
 // Backup snapshots and uploads a SQLite database (stateless; run it

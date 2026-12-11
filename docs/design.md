@@ -58,8 +58,10 @@ as a vanity import from `https://xoba.com/keep?go-get=1`.
   keep-alives, health hook).
 - Deploy-time: setting the desired revision of the deployment's **own**
   service (S10).
+- Model profiles: reading what the service's profile names mean right now
+  (S11). Read-only; defining them is an admin operation.
 - A small CLI for non-Go services, deploy scripts, and scheduler-driven
-  jobs: `keygen`, `status`, `lease`, `exec`, `secrets`, `backup`,
+  jobs: `keygen`, `status`, `lease`, `exec`, `secrets`, `models`, `backup`,
   `set-desired`.
 
 **Out of scope** — stays private in the server project:
@@ -158,6 +160,7 @@ keep.New(identityDir string) (*keep.Client, error)   // talks to api.keepcentral
 (c *Client) ListSelfSecrets() ([]SecretInfo, error)
 (c *Client) BackupDatabase(dbName, srcPath string) (*BackupResult, error)
 (c *Client) SetDesiredRevision(revision string) error   // own service only (S10)
+(c *Client) ModelProfiles() (map[string]ModelProfile, error)   // this service's view (S11)
 (c *Client) LeaseRenewed(ctx, name string, onNew func(*Lease)) (*Renewed, error)
 
 (r *Renewed) Value() (payload []byte, version int64, stale bool)
@@ -167,8 +170,8 @@ keep.DefaultStatus(health string) Status   // revision + client version from bui
                                            // hostname from the OS, start time from the clock
 ```
 
-Types: `Status`, `Lease` (+ `PayloadBytes()`), `SecretInfo`, `BackupResult` —
-JSON shapes fixed by the wire contract (§5).
+Types: `Status`, `Lease` (+ `PayloadBytes()`), `SecretInfo`, `BackupResult`,
+`ModelProfile` (+ `Param(name)`) — JSON shapes fixed by the wire contract (§5).
 
 The base URL is a hardcoded constant, `https://api.keepcentral.com` (S9);
 `New` takes only the identity directory, and `NewSDK` adds only
@@ -194,6 +197,19 @@ available to the deployment's service; `Backup` snapshots and uploads a
 SQLite database (stateless; run it periodically — uploads are idempotent);
 `Raw` exposes the low-level client; `Close` stops everything. All state is
 in memory — a restart re-leases on first use.
+
+**Model profiles** (S11): `SDK.Model(name)` returns the provider, model and
+model-dependent parameters a profile name means right now. Like
+`FetchSecret` it is meant to be called per operation: the first call
+fetches the service's profiles and fails if keep cannot be reached; later
+calls read from memory while a background loop refetches every 5 minutes
+± 1 minute and keeps the last good answer through an outage. An unknown
+name is an error — the SDK never substitutes a default model — though a
+name missing from a cached set older than 15 seconds gets one fresh fetch
+first, so a profile the operator has just added is found without a restart.
+Each keep-alive reports the profiles the process has asked for and the
+version of each it holds (`model_profiles`), which is how the operator sees
+that a change has arrived.
 
 **Backup** (`BackupDatabase` / `SDK.Backup`, unchanged): snapshot via
 `VACUUM INTO`, validate the SQLite magic, gzip, SHA-256 of the compressed
@@ -390,6 +406,7 @@ until phase 4, and consumers can re-point a `replace` directive in one line.
 | S8 | Version `v0.x` until phase 4 completes; `v1.0.0` afterward. Tags only after the module path and API are final. | sum.golang.org records the first fetch of each version permanently. |
 | S9 | The endpoint is hardcoded: `https://api.keepcentral.com`. No server flag, no env var, no config file; the exported `Client.BaseURL` field is a test seam, not a knob. | Honesty about purpose: this SDK serves the author's fleet against the keepcentral.com deployment, and a configuration surface would advertise a generality the project doesn't (yet) promise. Adding configurability later is additive and non-breaking; the reverse is not. Supersedes the parent's "no endpoint defaults in code" convention *for this repo* — that rule protected a server meant for many operators; this SDK client is explicitly for one. |
 | S10 | Deployments may set the desired revision of **their own service** via the new self-scoped `POST /v1/self/desired-revision`; every other admin function stays exclusively in the server project's admin CLI. | Client projects deploy themselves and should record "what should be running" at deploy time without borrowing admin credentials; the mTLS identity scopes the write to the caller's own service (it is service-wide: any deployment of the service may set it). Accepted trade-off: a compromised deployment key could rewrite its own service's desired revision and mask drift on the dashboard — acceptable for a personal fleet, revisit if drift ever becomes a security control rather than an operational signal. |
+| S11 | Services read **model profiles** from keep (`GET /v1/self/models`, `SDK.Model`): a name the service hardcodes resolves to a provider, a model and model-dependent parameters that the operator sets centrally. The SDK only reads; an unknown name is an error, never a default; the last good answer outlives a keep outage. | Model names had spread through every service's code, so each model upgrade meant editing and redeploying all of them. A name-to-model mapping is information keep provides, like a secret or a desired revision — the service still decides what to do with it. Failing on an unknown name keeps a typo from silently running some other model. |
 
 ## Open questions
 

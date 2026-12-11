@@ -26,6 +26,7 @@ defer sdk.Close() // stops keep-alives and renewals
 
 sdk.SetHealth(func() string { return "healthy" }) // consulted at each keep-alive
 v, err := sdk.FetchSecret("db-creds")             // leased once, auto-renewed (~12 h)
+m, err := sdk.Model("main-xhigh")                 // m.Provider, m.Model, m.Param("reasoning_effort")
 _, err = sdk.Backup("main", "myapp.db")           // VACUUM INTO, gzip, upload; idempotent
 ```
 
@@ -41,6 +42,7 @@ go install xoba.com/keep/cmd/keep@latest
 keep keygen                             # create an identity; register the printed public key
 keep status                             # report deployment status
 keep secrets                            # list available secret names
+keep models [profile]                   # what the service's model profiles mean right now
 keep lease <name> --stdout              # one-shot lease
 keep exec <name> -- <command> [args]    # env injection at process start
 keep backup <db-name> <sqlite-path>     # snapshot + upload

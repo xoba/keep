@@ -7,11 +7,12 @@ Guidance for coding agents (and humans) working in this repository.
 `xoba.com/keep` — the public Go SDK and CLI for keep, the passive
 custodian for a small fleet of services (keepcentral.com). This module is
 the deployment side only: status reports, leased secrets, SQLite backups,
-and the one deploy-time write (own-service desired revision). Admin
+model profiles (read-only), and the one deploy-time write (own-service
+desired revision). Admin
 operations live in the private server project and are out of scope here —
 permanently.
 
-**docs/design.md is authoritative** (decision record S1–S10);
+**docs/design.md is authoritative** (decision record S1–S11);
 **API.md is the normative wire contract** with the server. The two
 projects share no code and never import each other (S1).
 
@@ -20,7 +21,7 @@ projects share no code and never import each other (S1).
 ```
 client.go        low-level Client: status, leases, backups, set-desired
 renew.go         renewable leases (refresh/backoff/stale policy)
-sdk.go           SDK: the recommended high-level interface
+sdk.go           SDK: the recommended high-level interface (secrets, model profiles, keep-alives)
 identity.go      Ed25519 keygen, fingerprints, mTLS cert loading
 cmd/keep/        the CLI — installs as `keep`
 keep_test.go     fake server implementing API.md verbatim + contract tests

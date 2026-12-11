@@ -186,6 +186,38 @@ initiates that restart.`,
 		},
 	}
 
+	// models: what this service's model profiles mean right now
+	models := &cobra.Command{
+		Use: "models [profile]", Args: cobra.MaximumNArgs(1),
+		Short: "show the model profiles of this deployment's service, or one of them",
+		Long: `A model profile is a name a service uses in place of a model name
+("main-xhigh", "tts"); the operator decides centrally which provider, model
+and parameters it means. With no argument this prints every profile the
+service can use; with a name it prints that one, and fails if it is not
+defined. Go services use SDK.Model instead, which follows changes without
+a restart.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := cl()
+			if err != nil {
+				return err
+			}
+			profiles, err := c.ModelProfiles()
+			if err != nil {
+				return err
+			}
+			if len(args) == 0 {
+				printJSON(profiles)
+				return nil
+			}
+			p, ok := profiles[args[0]]
+			if !ok {
+				return fmt.Errorf("no model profile %q is defined for this service", args[0])
+			}
+			printJSON(p)
+			return nil
+		},
+	}
+
 	// backup
 	backup := &cobra.Command{
 		Use: "backup <database-name> <sqlite-path>", Args: cobra.ExactArgs(2),
@@ -227,7 +259,7 @@ The service is determined by the identity; no other service can be named.`,
 		},
 	}
 
-	root.AddCommand(keygen, status, secrets, lease, execCmd, backup, setDesired)
+	root.AddCommand(keygen, status, secrets, models, lease, execCmd, backup, setDesired)
 	return root
 }
 
